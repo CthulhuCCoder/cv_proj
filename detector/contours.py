@@ -14,6 +14,7 @@ class DetectedObject:
     bbox: tuple[int, int, int, int]
     area: float
     centroid: tuple[int, int]
+    class_label: str = "unknown"
 
 
 def find_objects(mask: np.ndarray, min_area: float, max_area: float | None = None) -> list[DetectedObject]:

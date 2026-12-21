@@ -1,0 +1,247 @@
+<div class="app">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 9V5a1 1 0 0 1 1-1h4"/>
+          <path d="M20 9V5a1 1 0 0 0-1-1h-4"/>
+          <path d="M4 15v4a1 1 0 0 0 1 1h4"/>
+          <path d="M20 15v4a1 1 0 0 1-1 1h-4"/>
+          <circle cx="12" cy="12" r="2.5"/>
+        </svg>
+      </div>
+      <div class="wordmark">Moti<span class="accent-o">o</span>n Detector</div>
+    </div>
+
+    <div class="topbar-meta">
+      <span class="env-tag">LOCAL · GRADIO 127.0.0.1:7860</span>
+      <div class="status-pill" id="statusPill">
+        <span class="status-dot" id="statusDot"></span>
+        <span id="statusText" role="status">Загрузка…</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+    <div class="main-column">
+      <!-- Live Video & Tracking Stage -->
+      <section class="stage-window" aria-label="Видео с трекингом в реальном времени">
+        <div class="stage-toolbar">
+          <div class="stage-title-group">
+            <span class="toolbar-dot"></span>
+            <span class="stage-filename" id="activeFilename">Выберите видео</span>
+            <span class="stage-hint" id="lineHint">Линия A–B активна</span>
+          </div>
+          <div class="stage-toolbar-actions">
+            <button type="button" class="chip-btn" id="btnSetLine" title="Задать линию двумя точками на видео">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="5" cy="19" r="2"/>
+                <circle cx="19" cy="5" r="2"/>
+                <line x1="6.5" y1="17.5" x2="17.5" y2="6.5"/>
+              </svg>
+              Задать линию
+            </button>
+            <button type="button" class="chip-btn" id="btnResetLine" title="Сбросить линию подсчёта">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+                <polyline points="3 3 3 8 8 8"/>
+              </svg>
+              Сбросить
+            </button>
+          </div>
+        </div>
+
+        <div class="video-viewport" id="videoViewport">
+          <img id="roadPhoto" class="video-bg-img" alt="" hidden>
+          <canvas
+            id="trackingCanvas"
+            role="img"
+            aria-label="Отображение трекинга в реальном времени: рамки, ID объектов, траектории и линия подсчёта A и B"
+          ></canvas>
+
+          <div class="hud-overlay">
+            <div class="hud-badge">
+              <div class="hud-label">В кадре</div>
+              <div class="hud-value cyan" id="hudActive">00</div>
+            </div>
+            <div class="hud-badge">
+              <div class="hud-label">A → B</div>
+              <div class="hud-value" id="hudAB">00</div>
+            </div>
+            <div class="hud-badge">
+              <div class="hud-label">B → A</div>
+              <div class="hud-value" id="hudBA">00</div>
+            </div>
+          </div>
+
+          <div class="hud-time" id="hudTimer">00:00 / 00:00</div>
+        </div>
+      </section>
+
+      <!-- Statistics Table & Crossing Log -->
+      <section class="data-grid">
+        <!-- Crossing Statistics Table -->
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="20" x2="18" y2="10"/>
+                <line x1="12" y1="20" x2="12" y2="4"/>
+                <line x1="6" y1="20" x2="6" y2="14"/>
+              </svg>
+              Статистика пересечений
+            </div>
+            <div class="export-actions">
+              <button type="button" class="btn-ghost" id="btnCsvSummary">Сводка CSV</button>
+              <button type="button" class="btn-ghost" id="btnCsvFrames">Покадровая CSV</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="stats-table">
+              <thead>
+                <tr>
+                  <th>Направление</th>
+                  <th class="num">Люди</th>
+                  <th class="num">Машины</th>
+                  <th class="num">Без класса</th>
+                  <th class="num">Всего</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="dir-tag"><span class="dir-dot"></span>A → B</span></td>
+                  <td class="num" id="abPerson">0</td>
+                  <td class="num" id="abCar">0</td>
+                  <td class="num" id="abNone">0</td>
+                  <td class="num" id="abTotal">0</td>
+                </tr>
+                <tr>
+                  <td><span class="dir-tag"><span class="dir-dot alt"></span>B → A</span></td>
+                  <td class="num" id="baPerson">0</td>
+                  <td class="num" id="baCar">0</td>
+                  <td class="num" id="baNone">0</td>
+                  <td class="num" id="baTotal">0</td>
+                </tr>
+                <tr>
+                  <td>Всего</td>
+                  <td class="num" id="totPerson">0</td>
+                  <td class="num" id="totCar">0</td>
+                  <td class="num" id="totNone">0</td>
+                  <td class="num" id="totAll">0</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Crossing Log -->
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="8" y1="6" x2="21" y2="6"/>
+                <line x1="8" y1="12" x2="21" y2="12"/>
+                <line x1="8" y1="18" x2="21" y2="18"/>
+                <line x1="3" y1="6" x2="3.01" y2="6"/>
+                <line x1="3" y1="12" x2="3.01" y2="12"/>
+                <line x1="3" y1="18" x2="3.01" y2="18"/>
+              </svg>
+              Журнал пересечений
+            </div>
+            <span class="env-tag" id="logCount">0 событий</span>
+          </div>
+          <div class="log-list" id="logList"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Controls Sidebar -->
+    <aside class="sidebar" aria-label="Параметры анализа">
+      <!-- Source -->
+      <div class="control-group">
+        <div class="group-label">Источник видео</div>
+        <div class="field">
+          <select id="projectVideoSelect" class="input-select" aria-label="Выбрать видео из папки проекта"></select>
+        </div>
+        <label class="upload-btn" for="videoUpload">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          Загрузить видео
+        </label>
+        <input type="file" id="videoUpload" accept=".mp4,.mov,.avi,.m4v,.mkv" hidden>
+      </div>
+
+      <!-- Detection Parameters -->
+      <div class="control-group">
+        <div class="group-label">Детекция движения</div>
+
+        <div class="field">
+          <div class="field-header">
+            <label for="methodSelect">Метод детекции</label>
+          </div>
+          <select id="methodSelect" class="input-select">
+            <option value="mog2">MOG2</option>
+            <option value="knn">KNN</option>
+            <option value="diff">Разность кадров</option>
+            <option value="running_average">Скользящее среднее</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label for="minAreaRange">Мин. площадь объекта</label>
+            <span class="field-val" id="minAreaVal">500 px²</span>
+          </div>
+          <input type="range" id="minAreaRange" min="0" max="5000" step="10" value="500">
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label for="durationRange">Длительность анализа</label>
+            <span class="field-val" id="durationVal">Всё видео</span>
+          </div>
+          <input type="range" id="durationRange" min="0" max="300" step="1" value="0">
+        </div>
+      </div>
+
+      <!-- YOLO Classification -->
+      <div class="control-group">
+        <div class="group-label">Классификация</div>
+        <label class="yolo-row" for="yoloToggle">
+          <div class="yolo-info">
+            <span class="yolo-title">Распознавание YOLO</span>
+            <span class="yolo-sub">Люди и машины</span>
+          </div>
+          <span class="switch">
+            <input type="checkbox" id="yoloToggle">
+            <span class="switch-track"></span>
+          </span>
+        </label>
+      </div>
+
+      <!-- Run / Stop -->
+      <div class="control-group">
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" id="btnStart">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="6 4 20 12 6 20 6 4"/>
+            </svg>
+            Запустить
+          </button>
+          <button type="button" class="btn btn-secondary" id="btnStop">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="6" y="6" width="12" height="12" rx="1"/>
+            </svg>
+            Остановить
+          </button>
+        </div>
+      </div>
+    </aside>
+  </main>
+</div>

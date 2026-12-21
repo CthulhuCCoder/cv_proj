@@ -15,6 +15,7 @@ class CrossingEvent:
     x: float
     y: float
     kind: str = "line_crossing"
+    class_label: str = "unknown"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -47,6 +48,7 @@ class LineCrossingCounter:
         self.cooldown_frames = cooldown_frames
         self.states: dict[int, _SideState] = {}
         self.total = 0
+        self.counts = {"neg_to_pos": 0, "pos_to_neg": 0}
 
     def reset(self) -> None:
         self.states.clear()
@@ -81,8 +83,10 @@ class LineCrossingCounter:
                 ready = state.last_event_frame is None or frame - state.last_event_frame > self.cooldown_frames
                 confirmed = track.streak >= self.min_hits
                 if 0 <= projection <= 1 and confirmed and ready and self.direction in ("both", direction):
-                    events.append(CrossingEvent(frame, time_seconds, track.track_id, direction, x, y))
+                    events.append(CrossingEvent(frame, time_seconds, track.track_id, direction, x, y,
+                                                class_label=track.class_label))
                     self.total += 1
+                    self.counts[direction] += 1
                     state.last_event_frame = frame
             # Even an ignored crossing updates the side, avoiding delayed false events.
             state.side, state.point = side, track.centroid

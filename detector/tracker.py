@@ -16,6 +16,8 @@ class Track:
     missed: int = 0
     velocity: tuple[float, float] = (0.0, 0.0)
     history: list[tuple[int, int]] = field(default_factory=list)
+    class_label: str = "unknown"
+    class_votes: dict[str, int] = field(default_factory=dict)
 
 
 class CentroidTracker:
@@ -56,6 +58,7 @@ class CentroidTracker:
             track.velocity = ((obj.centroid[0] - track.centroid[0]) / gap,
                               (obj.centroid[1] - track.centroid[1]) / gap)
             track.centroid, track.bbox = obj.centroid, obj.bbox
+            self._update_class(track, obj.class_label)
             track.hits += 1
             track.streak = track.streak + 1 if track.missed == 0 else 1
             track.missed = 0
@@ -71,6 +74,15 @@ class CentroidTracker:
                     del self.tracks[track_id]
         for index, obj in enumerate(objects):
             if index not in assigned_objects:
-                self.tracks[self.next_id] = Track(self.next_id, obj.centroid, obj.bbox, history=[obj.centroid])
+                track = Track(self.next_id, obj.centroid, obj.bbox, history=[obj.centroid])
+                self._update_class(track, obj.class_label)
+                self.tracks[self.next_id] = track
                 self.next_id += 1
         return list(self.tracks.values())
+
+    @staticmethod
+    def _update_class(track: Track, class_label: str) -> None:
+        if class_label not in ("person", "car"):
+            return
+        track.class_votes[class_label] = track.class_votes.get(class_label, 0) + 1
+        track.class_label = max(track.class_votes, key=track.class_votes.get)

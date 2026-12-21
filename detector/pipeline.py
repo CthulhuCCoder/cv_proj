@@ -9,6 +9,7 @@ from ..config import DetectorConfig
 from .alarm import AlarmLogic, AlarmResult
 from .background import create_background_subtractor
 from .contours import DetectedObject, find_objects
+from .classification import YoloObjectClassifier
 from .line_crossing import CrossingEvent, LineCrossingCounter
 from .morphology import clean_mask
 from .preprocess import preprocess
@@ -36,9 +37,10 @@ class FrameResult:
 class MotionPipeline:
     """Segment -> clean -> filter by ROI -> track -> signal an event."""
 
-    def __init__(self, cfg: DetectorConfig) -> None:
+    def __init__(self, cfg: DetectorConfig, classifier: YoloObjectClassifier | None = None) -> None:
         cfg.validate()
         self.cfg = cfg
+        self.classifier = classifier
         self.background = create_background_subtractor(cfg)
         self.tracker = CentroidTracker(cfg.tracker_max_distance, cfg.tracker_max_missed, cfg.trajectory_length)
         self.counter = LineCrossingCounter(cfg.line, cfg.line_hysteresis, cfg.direction,
@@ -99,6 +101,8 @@ class MotionPipeline:
             # centroids at its boundary by clipping a large object in half.
             candidates = find_objects(clean_mask(raw_mask, self.cfg), self.cfg.min_area, self.cfg.max_area)
             objects = [obj for obj in candidates if object_in_roi(obj, self.cfg.roi_polygon)]
+            if self.classifier:
+                objects = self.classifier.annotate(frame, objects)
             tracks = self.tracker.update(objects)
         events = self.counter.update(tracks, self.frame_index, time_seconds) if self.counter else []
         alarm = self.alarm_logic.update(objects, self.cfg.roi_polygon)

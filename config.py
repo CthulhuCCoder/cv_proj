@@ -169,4 +169,5 @@ class AppConfig:
     max_frames: int | None = None
     output_view: str = "diagnostic"
     playback: bool = False
+    classification_model: Path | None = None
 

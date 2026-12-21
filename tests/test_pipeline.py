@@ -20,7 +20,7 @@ from motion_detector.detector.preprocess import preprocess
 from motion_detector.detector.roi import apply_roi
 from motion_detector.detector.tracker import CentroidTracker, Track
 from motion_detector.evaluation.metrics import binary_metrics, event_metrics
-from motion_detector.main import run, run_batch
+from motion_detector.main import run, run_batch, stream_video
 from motion_detector.config import AppConfig
 from motion_detector.video_io import find_video_files
 from motion_detector.scripts.convert_videos import convert_video
@@ -120,6 +120,25 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn("false_alarms", event_metrics([1.0]))
         self.assertEqual(event_metrics([1.0], [1.1], 3600)["matched_events"], 1.0)
 
+
+    def test_live_stop_closes_capture_before_reporting_partial_counts(self):
+        frame = np.zeros((72, 96, 3), dtype=np.uint8)
+        with patch("motion_detector.main.cv2.VideoCapture") as capture:
+            video = capture.return_value
+            video.get.return_value = 25.0
+            video.read.side_effect = [(True, frame), (True, frame), (False, None)]
+            stopped = False
+            updates = stream_video(AppConfig("clip.mp4", headless=True), DetectorConfig(),
+                                   should_stop=lambda: stopped)
+            image, result = next(updates)
+            self.assertIs(image, frame)
+            self.assertEqual(result.frame_index, 0)
+            stopped = True
+            summary = next(updates)
+            self.assertEqual(summary["frames"], 1)
+            video.read.assert_called_once()
+            video.release.assert_called_once()
+            self.assertIsNone(next(updates, None))
 
     def test_video_cli_exports_event_statistics_and_video(self):
         base = Path("work") / "motion_detector_test"

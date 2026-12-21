@@ -6,3 +6,4 @@ build/
 .pytest_cache/
 work/
 videos_mp4/
+/yolo11n.pt

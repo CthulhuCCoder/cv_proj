@@ -11,6 +11,8 @@ dependencies = ["numpy>=1.24", "opencv-python>=4.8"]
 
 [project.optional-dependencies]
 plots = ["matplotlib>=3.7"]
+classification = ["ultralytics>=8.3"]
+web = ["gradio>=6.10,<7"]
 
 [project.scripts]
 motion-detector = "motion_detector.main:main"

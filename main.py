@@ -5,6 +5,7 @@ import csv
 import json
 import math
 import sys
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, replace
 from pathlib import Path
 from time import perf_counter
@@ -15,9 +16,11 @@ if __package__ in (None, ""):
     __package__ = "motion_detector"
 
 import cv2
+import numpy as np
 
 from .config import AppConfig, DetectorConfig, METHODS, load_line_overrides
-from .detector.pipeline import MotionPipeline
+from .detector.classification import YoloObjectClassifier
+from .detector.pipeline import FrameResult, MotionPipeline
 from .visualization import draw_overlay, make_diagnostic_view, save_snapshot
 from .video_io import find_video_files, resolve_source_path
 
@@ -68,6 +71,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--line", nargs=2, help="finite stop-line endpoints: x1,y1 x2,y2")
     parser.add_argument("--video-lines", type=Path,
                         help="JSON mapping of video names/paths to line endpoints (null disables a line)")
+    parser.add_argument("--model", type=Path,
+                        help="optional YOLO weights for person/car classification; default weights: yolo11n.pt")
     parser.add_argument("--direction", choices=("both", "neg_to_pos", "pos_to_neg"))
     parser.add_argument("--min-area", type=float)
     parser.add_argument("--min-consecutive", type=int, dest="min_consecutive_frames")
@@ -87,8 +92,32 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run(app_cfg: AppConfig, detector_cfg: DetectorConfig, *, print_summary: bool = True) -> dict:
-    """Process a source once; release all video and log resources on failures."""
+def run(
+    app_cfg: AppConfig,
+    detector_cfg: DetectorConfig,
+    *,
+    print_summary: bool = True,
+    classifier: YoloObjectClassifier | None = None,
+    on_progress: Callable[[int], None] | None = None,
+) -> dict:
+    """Run to completion for CLI and batch callers."""
+    for update in stream_video(app_cfg, detector_cfg, classifier=classifier, on_progress=on_progress):
+        if isinstance(update, dict):
+            if print_summary:
+                print(json.dumps(update, indent=2))
+            return update
+    raise RuntimeError("Missing video summary")
+
+
+def stream_video(
+    app_cfg: AppConfig,
+    detector_cfg: DetectorConfig,
+    *,
+    classifier: YoloObjectClassifier | None = None,
+    on_progress: Callable[[int], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> Iterator[tuple[np.ndarray, FrameResult] | dict]:
+    """Yield each processed frame and its live tracks, then a summary after closing the files."""
     detector_cfg.validate()
     if app_cfg.max_frames is not None and app_cfg.max_frames < 1:
         raise ValueError("max_frames must be positive")
@@ -106,6 +135,10 @@ def run(app_cfg: AppConfig, detector_cfg: DetectorConfig, *, print_summary: bool
     window_name = f"Motion detector - {Path(app_cfg.video_path).name}"
     writer = event_handle = stats_handle = None
     processed = events_count = 0
+    counts_by_class_direction = {
+        class_label: {"neg_to_pos": 0, "pos_to_neg": 0}
+        for class_label in ("person", "car", "unknown")
+    }
     processing_seconds = 0.0
     started_all = perf_counter()
     try:
@@ -114,7 +147,9 @@ def run(app_cfg: AppConfig, detector_cfg: DetectorConfig, *, print_summary: bool
         fps = capture.get(cv2.CAP_PROP_FPS)
         if not math.isfinite(fps) or fps <= 0:
             fps = 25.0
-        pipeline = MotionPipeline(detector_cfg)
+        if classifier is None and app_cfg.classification_model:
+            classifier = YoloObjectClassifier(app_cfg.classification_model)
+        pipeline = MotionPipeline(detector_cfg, classifier)
         if app_cfg.events_path:
             app_cfg.events_path.parent.mkdir(parents=True, exist_ok=True)
             event_handle = app_cfg.events_path.open("w", encoding="utf-8")
@@ -122,7 +157,9 @@ def run(app_cfg: AppConfig, detector_cfg: DetectorConfig, *, print_summary: bool
         if app_cfg.statistics_path:
             app_cfg.statistics_path.parent.mkdir(parents=True, exist_ok=True)
             stats_handle = app_cfg.statistics_path.open("w", newline="", encoding="utf-8")
-            fields = ["frame", "time_seconds", "motion_fraction", "objects", "alarm", "events", "crossings", "settling", "illumination_change", "processing_ms"]
+            fields = ["frame", "time_seconds", "motion_fraction", "objects", "alarm", "events",
+                      "events_neg_to_pos", "events_pos_to_neg", "crossings_neg_to_pos",
+                      "crossings_pos_to_neg", "settling", "illumination_change", "processing_ms"]
             stats_writer = csv.DictWriter(stats_handle, fieldnames=fields)
             stats_writer.writeheader()
         while app_cfg.max_frames is None or processed < app_cfg.max_frames:
@@ -137,15 +174,28 @@ def run(app_cfg: AppConfig, detector_cfg: DetectorConfig, *, print_summary: bool
             duration = perf_counter() - started
             processing_seconds += duration
             events_count += len(result.events)
+            for event in result.events:
+                if event.direction in ("neg_to_pos", "pos_to_neg"):
+                    class_label = event.class_label if event.class_label in counts_by_class_direction else "unknown"
+                    counts_by_class_direction[class_label][event.direction] += 1
             if event_handle:
                 for event in result.events:
                     event_handle.write(json.dumps(event.to_dict()) + "\n")
                 if result.events:
                     event_handle.flush()
             if stats_writer:
+                frame_counts = {"neg_to_pos": 0, "pos_to_neg": 0}
+                for event in result.events:
+                    if event.direction in frame_counts:
+                        frame_counts[event.direction] += 1
+                total_counts = pipeline.counter.counts if pipeline.counter else frame_counts
                 stats_writer.writerow(dict(frame=processed, time_seconds=f"{timestamp:.6f}",
                                            motion_fraction=f"{result.motion_fraction:.6f}", objects=len(result.objects),
-                                           alarm=int(result.alarm.active), events=len(result.events), crossings=result.total_crossings,
+                                           alarm=int(result.alarm.active), events=len(result.events),
+                                           events_neg_to_pos=frame_counts["neg_to_pos"],
+                                           events_pos_to_neg=frame_counts["pos_to_neg"],
+                                           crossings_neg_to_pos=total_counts["neg_to_pos"],
+                                           crossings_pos_to_neg=total_counts["pos_to_neg"],
                                            settling=int(result.settling), illumination_change=int(result.illumination_change),
                                            processing_ms=f"{duration * 1000:.4f}"))
             snapshot_due = app_cfg.snapshot_every and processed % app_cfg.snapshot_every == 0
@@ -172,6 +222,11 @@ def run(app_cfg: AppConfig, detector_cfg: DetectorConfig, *, print_summary: bool
                         processed += 1
                         break
             processed += 1
+            if on_progress is not None and processed % 10 == 0:
+                on_progress(processed)
+            yield frame, result
+            if should_stop is not None and should_stop():
+                break
         if processed == 0:
             raise RuntimeError("Source opened but contains no readable frames")
     finally:
@@ -185,13 +240,14 @@ def run(app_cfg: AppConfig, detector_cfg: DetectorConfig, *, print_summary: bool
         if not app_cfg.headless:
             cv2.destroyAllWindows()
     elapsed = perf_counter() - started_all
+    counts_by_direction = pipeline.counter.counts if pipeline.counter else {"neg_to_pos": 0, "pos_to_neg": 0}
     summary = dict(method=detector_cfg.method, frames=processed, events=events_count,
+                   counts_by_direction=dict(counts_by_direction),
+                   counts_by_class_direction=counts_by_class_direction,
                    processing_fps=processed / processing_seconds if processing_seconds else 0,
                    end_to_end_fps=processed / elapsed if elapsed else 0,
                    processing_ms=1000 * processing_seconds / processed)
-    if print_summary:
-        print(json.dumps(summary, indent=2))
-    return summary
+    yield summary
 
 
 def run_batch(
@@ -214,6 +270,7 @@ def run_batch(
     if not files:
         raise RuntimeError(f"No supported video files found in {directory}")
 
+    classifier = YoloObjectClassifier(app_cfg.classification_model) if app_cfg.classification_model else None
     summaries = []
     failures = []
     for index, video in enumerate(files, start=1):
@@ -232,7 +289,10 @@ def run_batch(
         # crossing while keeping DetectorConfig's list-based contract.
         per_video_detector = replace(detector_cfg, line=[] if line is None else line) if has_line_override else detector_cfg
         try:
-            summary = run(per_video, per_video_detector, print_summary=False)
+            if classifier:
+                summary = run(per_video, per_video_detector, print_summary=False, classifier=classifier)
+            else:
+                summary = run(per_video, per_video_detector, print_summary=False)
             summaries.append({
                 "video": str(video),
                 "line": [list(point) for point in per_video_detector.line] if per_video_detector.line else None,
@@ -282,7 +342,8 @@ def main() -> None:
         if source.is_dir() and any((args.output, args.events, args.statistics)):
             raise ValueError("batch mode uses --output-dir, --events-dir and --statistics-dir")
         app = AppConfig(str(source), args.output, args.events, args.statistics, args.snapshot_dir,
-                        args.snapshot_every, args.headless, args.max_frames, args.output_view, args.playback)
+                        args.snapshot_every, args.headless, args.max_frames, args.output_view,
+                        args.playback, args.model)
         if source.is_dir():
             run_batch(source, app, cfg, output_dir=args.output_dir, events_dir=args.events_dir,
                       statistics_dir=args.statistics_dir, limit=args.limit_videos,
