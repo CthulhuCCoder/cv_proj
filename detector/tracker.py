@@ -18,6 +18,7 @@ class Track:
     history: list[tuple[int, int]] = field(default_factory=list)
     class_label: str = "unknown"
     class_votes: dict[str, int] = field(default_factory=dict)
+    confirmed: bool = False
 
 
 class CentroidTracker:
@@ -27,10 +28,12 @@ class CentroidTracker:
     identities and may switch during occlusion, splitting or merging contours.
     """
 
-    def __init__(self, max_distance: float = 80.0, max_missed: int = 8, history_length: int = 30) -> None:
+    def __init__(self, max_distance: float = 80.0, max_missed: int = 8, history_length: int = 30,
+                 min_hits: int = 1) -> None:
         self.max_distance = max_distance
         self.max_missed = max_missed
         self.history_length = history_length
+        self.min_hits = min_hits
         self.next_id = 1
         self.tracks: dict[int, Track] = {}
 
@@ -45,9 +48,19 @@ class CentroidTracker:
             predicted = (track.centroid[0] + track.velocity[0] * gap,
                          track.centroid[1] + track.velocity[1] * gap)
             for index, obj in enumerate(objects):
+                if track.class_label != obj.class_label and "unknown" not in (track.class_label, obj.class_label):
+                    continue
                 distance = hypot(predicted[0] - obj.centroid[0], predicted[1] - obj.centroid[1])
-                if distance <= self.max_distance:
-                    pairs.append((distance, track.track_id, index))
+                if distance > self.max_distance:
+                    continue
+                # Prefer similar-sized boxes when several centroids move close together.
+                w, h = track.bbox[2:]
+                new_w, new_h = obj.bbox[2:]
+                similarity = min(w, new_w) * min(h, new_h) / (max(w, new_w) * max(h, new_h))
+                if similarity < 0.25:
+                    continue
+                cost = distance + 0.25 * self.max_distance * (1 - similarity)
+                pairs.append((cost, track.track_id, index))
         assigned_tracks: set[int] = set()
         assigned_objects: set[int] = set()
         for _, track_id, index in sorted(pairs):
@@ -61,6 +74,8 @@ class CentroidTracker:
             self._update_class(track, obj.class_label)
             track.hits += 1
             track.streak = track.streak + 1 if track.missed == 0 else 1
+            if track.streak >= self.min_hits:
+                track.confirmed = True
             track.missed = 0
             track.history = (track.history + [obj.centroid])[-self.history_length:]
             assigned_tracks.add(track_id)
@@ -74,7 +89,8 @@ class CentroidTracker:
                     del self.tracks[track_id]
         for index, obj in enumerate(objects):
             if index not in assigned_objects:
-                track = Track(self.next_id, obj.centroid, obj.bbox, history=[obj.centroid])
+                track = Track(self.next_id, obj.centroid, obj.bbox, history=[obj.centroid],
+                              confirmed=self.min_hits == 1)
                 self._update_class(track, obj.class_label)
                 self.tracks[self.next_id] = track
                 self.next_id += 1

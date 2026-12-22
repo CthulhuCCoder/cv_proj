@@ -12,6 +12,7 @@ import numpy as np
 from motion_detector.config import DetectorConfig, load_line_overrides
 from motion_detector.detector.alarm import AlarmLogic
 from motion_detector.detector.background import FrameDifferenceModel, RunningAverageModel, create_background_subtractor
+from motion_detector.detector.classification import moving_boxes
 from motion_detector.detector.contours import DetectedObject, find_objects
 from motion_detector.detector.line_crossing import LineCrossingCounter
 from motion_detector.detector.morphology import clean_mask
@@ -53,6 +54,45 @@ class PipelineTests(unittest.TestCase):
         objects = find_objects(clean_mask(mask, cfg), cfg.min_area)
         self.assertEqual(len(objects), 1)
         self.assertEqual(objects[0].centroid, (27, 27))
+
+    def test_yolo_tracks_one_box_for_fragments_and_ignores_shadow_outside(self):
+        mask = np.zeros((100, 200), np.uint8)
+        mask[35:50, 25:45] = 255
+        mask[35:50, 68:87] = 255
+        mask[70:90, 110:190] = 255
+        boxes = np.array([[10, 20, 100, 70, 0.9, 2], [110, 20, 190, 74, 0.8, 2]], np.float32)
+        objects = moving_boxes(boxes, mask, min_area=500, max_area=None)
+        self.assertEqual(len(objects), 1)
+        self.assertEqual(objects[0].bbox, (10, 20, 90, 50))
+        self.assertEqual(objects[0].centroid, (55, 45))
+        self.assertEqual(objects[0].class_label, "car")
+
+    def test_colour_models_ignore_moving_shadow_and_confirm_object(self):
+        for method in ("mog2", "knn"):
+            with self.subTest(method=method):
+                pipeline = MotionPipeline(DetectorConfig(method=method, min_area=40))
+                frame = np.full((100, 160, 3), (120, 160, 200), np.uint8)
+                for _ in range(30):
+                    pipeline.process(frame)
+                for step in range(3):
+                    moved = frame.copy()
+                    x = 10 + 4 * step
+                    moved[10:40, x:x+35] = (78, 104, 130)
+                    moved[60:90, x:x+35] = (10, 10, 235)
+                    result = pipeline.process(moved)
+                    self.assertFalse(result.mask[:45].any())
+                    self.assertEqual(len(result.tracks), int(step == 2))
+                self.assertGreater(result.tracks[0].centroid[1], 60)
+
+    def test_camera_translation_does_not_create_foreground_on_static_scene(self):
+        cfg = DetectorConfig(method="mog2", warmup_frames=5)
+        pipeline = MotionPipeline(cfg)
+        textured = np.random.default_rng(7).integers(0, 256, (240, 320, 3), dtype=np.uint8)
+        for _ in range(5):
+            pipeline.process(textured)
+        shifted = np.roll(textured, (3, 4), axis=(0, 1))
+        result = pipeline.process(shifted)
+        self.assertFalse(result.mask[15:-15, 15:-15].any())
 
     def test_roi_and_alarm_require_consecutive_frames(self):
         polygon = [(0, 0), (40, 0), (40, 40), (0, 40)]

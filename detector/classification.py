@@ -1,15 +1,15 @@
-"""Optional YOLO classification for foreground components."""
+"""Motion-gated YOLO detections for the centroid tracker."""
 
-from dataclasses import replace
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from .contours import DetectedObject
 
 
 class YoloObjectClassifier:
-    """Assign COCO ``person`` and ``car`` labels to motion components.
+    """Detect whole people and cars, including when the foreground is fragmented.
 
     Ultralytics is an optional dependency. The default ``yolo11n.pt`` weights
     are downloaded by Ultralytics on first use when they are not already local.
@@ -26,32 +26,34 @@ class YoloObjectClassifier:
         self.model = YOLO(str(weights))
         self.confidence = confidence
 
-    def annotate(self, frame: np.ndarray, objects: list[DetectedObject]) -> list[DetectedObject]:
-        """Return components labeled by the best-overlapping YOLO box."""
-        if not objects:
-            return objects
-        result = self.model.predict(frame, classes=[0, 2], conf=self.confidence, verbose=False)[0]
-        boxes = result.boxes
-        if boxes is None or len(boxes) == 0:
-            return objects
+    def detect(self, frame: np.ndarray, mask: np.ndarray, min_area: float,
+               max_area: float | None) -> list[DetectedObject]:
+        if not cv2.countNonZero(mask):
+            return []
+        result = self.model.predict(frame, classes=[0, 2], conf=self.confidence, iou=0.45, verbose=False)[0]
+        if result.boxes is None:
+            return []
+        return moving_boxes(result.boxes.data.cpu().numpy(), mask, min_area, max_area)
 
-        xyxy = boxes.xyxy.cpu().numpy()
-        class_ids = boxes.cls.cpu().numpy().astype(int)
-        labels = ["person" if class_id == 0 else "car" for class_id in class_ids]
-        annotated = []
-        for obj in objects:
-            x, y, width, height = obj.bbox
-            best_overlap = 0.0
-            best_label = "unknown"
-            for box, label in zip(xyxy, labels):
-                left = max(x, int(box[0]))
-                top = max(y, int(box[1]))
-                right = min(x + width, int(box[2]))
-                bottom = min(y + height, int(box[3]))
-                intersection = max(0, right - left) * max(0, bottom - top)
-                overlap = intersection / max(1, width * height)
-                if overlap > best_overlap:
-                    best_overlap = overlap
-                    best_label = label
-            annotated.append(replace(obj, class_label=best_label if best_overlap >= 0.1 else "unknown"))
-        return annotated
+
+def moving_boxes(boxes: np.ndarray, mask: np.ndarray, min_area: float,
+                 max_area: float | None) -> list[DetectedObject]:
+    """Use the union of foreground pixels inside each detection, not one ID per contour."""
+    height, width = mask.shape
+    objects = []
+    for x1, y1, x2, y2, _, class_id in boxes:
+        x, y = max(0, round(x1)), max(0, round(y1))
+        right, bottom = min(width, round(x2)), min(height, round(y2))
+        w, h = right - x, bottom - y
+        area = w * h
+        if w <= 0 or h <= 0 or area < min_area or (max_area is not None and area > max_area):
+            continue
+        # Ignore motion confined to the box edges, e.g. a passing shadow under a parked car.
+        dx, dy = w // 10, h // 10
+        inner = mask[y + dy:bottom - dy, x + dx:right - dx]
+        if cv2.countNonZero(inner) < 0.05 * inner.size:
+            continue
+        contour = np.array([[[x, y]], [[right-1, y]], [[right-1, bottom-1]], [[x, bottom-1]]], np.int32)
+        label = "person" if class_id == 0 else "car"
+        objects.append(DetectedObject(contour, (x, y, w, h), area, (x + w // 2, y + h // 2), label))
+    return objects

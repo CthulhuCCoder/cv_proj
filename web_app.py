@@ -148,6 +148,10 @@ def live_updates(session: Session, evt: gr.EventData):
     cfg = DetectorConfig(method=evt.method, min_area=evt.area, line=evt.points)
     cfg.validate()
     limit = max(1, round(evt.seconds * clip.fps)) if evt.seconds else None
+    available = min(clip.frames, limit) if limit and clip.frames else limit or clip.frames
+    if available and available < cfg.warmup_frames + cfg.tracker_min_hits:
+        # Leave enough frames for tracking in short previews.
+        cfg.warmup_frames = max(1, available // 3)
     classify = evt.classify and HAS_YOLO
     REPORTS.mkdir(parents=True, exist_ok=True)
     folder = Path(mkdtemp(prefix=clip.path.stem[:40] + "-", dir=REPORTS))
@@ -157,7 +161,7 @@ def live_updates(session: Session, evt: gr.EventData):
                     statistics_path=frames, max_frames=limit,
                     classification_model=Path("yolo11n.pt") if classify else None)
     session.stopped = False
-    yield json.dumps(dict(kind="starting", classify=classify))
+    yield json.dumps(dict(kind="starting", classify=classify, warmup=cfg.warmup_frames))
     next_preview = 0
     started = None
     with closing(stream_video(app, cfg, should_stop=lambda: session.stopped)) as updates:
@@ -179,7 +183,7 @@ def live_updates(session: Session, evt: gr.EventData):
             while not session.stopped and (delay := deadline - perf_counter()) > 0:
                 sleep(min(delay, 0.05))
             now = perf_counter()
-            last = result.frame_index + 1 in (limit, clip.frames)
+            last = result.frame_index + 1 in (limit, clip.frames, cfg.warmup_frames)
             if now < next_preview and not result.events and not last and not session.stopped:
                 continue
             next_preview = now + 1 / 15
@@ -187,7 +191,8 @@ def live_updates(session: Session, evt: gr.EventData):
                       for t in result.tracks if not t.missed]
             events = [dict(id=e.track_id, frame=e.frame, time=e.time_seconds, direction=e.direction,
                            label=CLASSES[e.class_label], kind=e.class_label) for e in result.events]
-            yield json.dumps(dict(kind="frame", frame=result.frame_index, image=jpeg(frame), tracks=tracks,
+            yield json.dumps(dict(kind="frame", frame=result.frame_index, image=jpeg(frame),
+                                  tracks=tracks, settling=result.settling,
                                   events=events, fps=round(result.frame_index / max(now - started, 0.001), 1)))
 
 

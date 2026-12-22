@@ -42,7 +42,8 @@ class MotionPipeline:
         self.cfg = cfg
         self.classifier = classifier
         self.background = create_background_subtractor(cfg)
-        self.tracker = CentroidTracker(cfg.tracker_max_distance, cfg.tracker_max_missed, cfg.trajectory_length)
+        self.tracker = CentroidTracker(cfg.tracker_max_distance, cfg.tracker_max_missed,
+                                       cfg.trajectory_length, cfg.tracker_min_hits)
         self.counter = LineCrossingCounter(cfg.line, cfg.line_hysteresis, cfg.direction,
                                           cfg.tracker_min_hits, cfg.cooldown_frames) if cfg.line else None
         self.alarm_logic = AlarmLogic(cfg.min_consecutive_frames, cfg.cooldown_frames)
@@ -87,24 +88,33 @@ class MotionPipeline:
             self.alarm_logic = AlarmLogic(self.cfg.min_consecutive_frames, self.cfg.cooldown_frames)
             self.alarm_remaining = 0
         self.previous = gray.copy()
-        raw_mask = self.background.apply(gray)
-        mask = cv2.bitwise_and(clean_mask(raw_mask, self.cfg), self.roi_mask)
+        # MOG2 and KNN use colour consistency to distinguish shadows from foreground.
+        background_input = gray
+        if frame.ndim == 3 and self.cfg.detect_shadows and self.cfg.method in ("mog2", "knn"):
+            kernel = self.cfg.blur_kernel
+            background_input = cv2.GaussianBlur(frame, (kernel, kernel), 0)
+        raw_mask = self.background.apply(background_input)
         settling = self.frame_index < self.cfg.warmup_frames or self.recovery_remaining > 0
         if self.recovery_remaining:
             self.recovery_remaining -= 1
         if settling:
-            mask = np.zeros_like(mask)
+            mask = np.zeros_like(raw_mask)
             objects: list[DetectedObject] = []
             tracks: list[Track] = []
         else:
             # Extract complete components first: ROI must not manufacture new
             # centroids at its boundary by clipping a large object in half.
-            candidates = find_objects(clean_mask(raw_mask, self.cfg), self.cfg.min_area, self.cfg.max_area)
-            objects = [obj for obj in candidates if object_in_roi(obj, self.cfg.roi_polygon)]
+            foreground = clean_mask(raw_mask, self.cfg)
+            mask = cv2.bitwise_and(foreground, self.roi_mask)
             if self.classifier:
-                objects = self.classifier.annotate(frame, objects)
+                candidates = self.classifier.detect(frame, foreground, self.cfg.min_area, self.cfg.max_area)
+            else:
+                candidates = find_objects(foreground, self.cfg.min_area, self.cfg.max_area)
+            objects = [obj for obj in candidates if object_in_roi(obj, self.cfg.roi_polygon)]
             tracks = self.tracker.update(objects)
         events = self.counter.update(tracks, self.frame_index, time_seconds) if self.counter else []
+        # Remember the initial side even before confirmation, but hide transient tracks.
+        tracks = [track for track in tracks if track.confirmed]
         alarm = self.alarm_logic.update(objects, self.cfg.roi_polygon)
         if self.counter:
             self.alarm_remaining = max(1, self.cfg.min_consecutive_frames) if events else max(0, self.alarm_remaining - 1)

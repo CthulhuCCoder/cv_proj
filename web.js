@@ -214,6 +214,7 @@ let busy = false;
 let stopping = false;
 let downloads = null;
 let lastFrame = -1;
+let warmupFrames = 0;
 let stats;
 const crossed = new Set();
 const controls = [projectVideoSelect, videoUpload, methodSelect, minAreaRange, durationRange,
@@ -325,7 +326,15 @@ function displayFrame(data) {
     w: t.bbox[2] / clip.width, h: t.bbox[3] / clip.height, trail: t.trail.map(point)
   }));
   hudActive.textContent = String(tracks.length).padStart(2, '0');
-  if (!stopping) statusText.textContent = 'Анализ · ' + data.fps + ' FPS';
+  if (!stopping) {
+    if (data.frame < warmupFrames) {
+      statusText.textContent = 'Обучение фона · ' + (data.frame + 1) + '/' + warmupFrames;
+    } else if (data.settling) {
+      statusText.textContent = 'Смена освещения · настройка фона';
+    } else {
+      statusText.textContent = 'Анализ · ' + data.fps + ' FPS';
+    }
+  }
   showTime(data.frame + 1);
   drawFrame();
 }
@@ -354,6 +363,7 @@ function receive(data) {
     restoreLine();
     resizeCanvas();
   } else if (data.kind === 'starting') {
+    warmupFrames = data.warmup;
     setStatus(data.classify ? 'Загрузка YOLO…' : 'Анализ…', true, true);
   } else if (data.kind === 'frame') {
     displayFrame(data);
